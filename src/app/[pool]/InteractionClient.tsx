@@ -5,6 +5,7 @@ import { RefreshCw, Wrench, TrendingUp, TrendingDown, ArrowUpRight, Scale, Send 
 import {
   useAccount,
   useWalletClient,
+  useReadContract,
   useReadContracts,
   useWriteContract,
   useWaitForTransactionReceipt,
@@ -13,6 +14,7 @@ import {
 } from 'wagmi';
 import { formatUnits, parseUnits, type Address, createPublicClient, isAddress, BaseError, ChainMismatchError, ContractFunctionRevertedError, ContractFunctionZeroDataError } from 'viem';
 import { PredictionPoolABI } from '@/utils/abi/PredictionPool';
+import { PredictionPoolFactoryABI } from '@/utils/abi/PredictionPoolFactory';
 import { CoinABI } from '@/utils/abi/Coin';
 import { ERC20ABI } from '@/utils/abi/ERC20';
 import { IOracleABI } from '@/utils/abi/IOracle';
@@ -38,10 +40,11 @@ import { useTheme } from "next-themes";
 import { Info } from 'lucide-react';
 import { logger } from "@/lib/logger";
 import { getChainConfig } from "@/utils/chainConfig";
+import { KarmaPoolFactories } from "@/utils/addresses";
+import { checkPool } from "@/utils/poolRegistry";
 import { getScanTransport, getScanChunkSize } from "@/utils/rpcTransport";
 import { scanLogsChunked, getAbiEvent } from "@/lib/scanLogs";
 import { isWrongNetwork, resolvePoolChainId } from "@/utils/routes";
-import { SUPPORTED_CHAINS } from "@/utils/supportedChainFeed";
 import { waitForSuccessfulReceipt } from "@/lib/transactionReceipt";
 
 const networkName = (chainId: number): string => getChainConfig(chainId)?.name ?? `chain ${chainId}`;
@@ -1094,19 +1097,70 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
 //   return `${address.substring(0, 6)}...${address.substring(address.length - 4)}`;
 // };
 
+// The page opens only pools the Karma factory created. Any contract can answer the pool reads,
+// so without this check a link to a look-alike contract would show as a normal pool and take trades.
 export default function InteractionClient() {
+  const params = useSearchParams();
+  const poolIdParam = params.get("id");
+  // The chain comes from the link, not the wallet. The key remounts the page when it changes, so the check runs again.
+  const poolChainId = resolvePoolChainId(params.get("chainId"));
+  if (!poolIdParam || !isAddress(poolIdParam)) return <PoolLoadError message="This link does not include a valid pool address." />;
+  if (poolChainId === null) return <PoolLoadError message="This link does not name a network Karma supports." />;
+  const factory = KarmaPoolFactories[poolChainId];
+  if (!factory) return <PoolLoadError message={`Karma has no pool factory on ${getChainConfig(poolChainId)?.name ?? "this network"}.`} />;
+  return <VerifiedPool key={`${poolChainId}:${poolIdParam}`} poolId={poolIdParam} chainId={poolChainId} factory={factory} />;
+}
+
+function VerifiedPool({ poolId, chainId, factory }: { poolId: Address; chainId: number; factory: Address }) {
+  const { data: factoryPools, isError, fetchStatus, refetch } = useReadContract({
+    address: factory,
+    abi: PredictionPoolFactoryABI,
+    functionName: 'getAllPools',
+    chainId,
+    query: { staleTime: 0 },
+  });
+  const status = checkPool(poolId, factoryPools as readonly Address[] | undefined, { isError, isFetching: fetchStatus !== "idle" });
+  if (status === "checking") return <PoolLoading />;
+  if (status === "error") return <PoolLoadError message="Could not check this pool with the Karma factory. Check your connection and try again." retry={() => void refetch()} />;
+  if (status === "unregistered") return <PoolLoadError message={`No Karma pool exists at this address on ${getChainConfig(chainId)?.name ?? "this network"}.`} />;
+  return <PoolPageContent poolId={poolId} poolChainId={chainId} />;
+}
+
+function PoolLoading() {
+  return (
+    <div className="flex items-center justify-center h-screen bg-transparent">
+      <Loading size="xl" />
+    </div>
+  );
+}
+
+function PoolLoadError({ message, retry }: { message: string; retry?: () => void }) {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-transparent">
+      <div className="text-center">
+        <h2 className="text-lg md:text-xl font-semibold mb-2 text-stone-900 dark:text-stone-100">
+          Error Loading Pool
+        </h2>
+        <p className="text-stone-600 dark:text-stone-400">{message}</p>
+        <div className="mt-6 flex justify-center gap-3">
+          {retry && <Button onClick={retry}>Try again</Button>}
+          <Button asChild variant="outline" className="border-stone-300 dark:border-stone-700 hover:border-amber-500">
+            <Link href="/explorePools">Browse pools</Link>
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PoolPageContent({ poolId, poolChainId }: { poolId: Address; poolChainId: number }) {
   // const stickyRef = useRef<HTMLElement | null>(null);
   const { theme } = useTheme();
-  const params = useSearchParams();
   const { address, isConnected, chainId: walletChainId } = useAccount();
-  // Validate poolId from query params - don't default to zero address
-  const poolIdParam = params.get("id");
-  const poolId = poolIdParam && isAddress(poolIdParam) ? (poolIdParam as Address) : undefined;
 
-  const poolChainId = resolvePoolChainId(params.get("chainId"));
   const { pool, userBalances, loading, error, refetch } = usePool(poolId, poolChainId, isConnected);
-  const readChainId = poolChainId ?? undefined;
-  const wrongNetwork = isConnected && poolChainId !== null && isWrongNetwork(walletChainId, poolChainId);
+  const readChainId = poolChainId;
+  const wrongNetwork = isConnected && isWrongNetwork(walletChainId, poolChainId);
   const { switchChain, isPending: isSwitchingChain } = useSwitchChain();
   const { data: walletClient } = useWalletClient();
 
@@ -1117,7 +1171,7 @@ export default function InteractionClient() {
       { address: poolId, abi: PredictionPoolABI, functionName: 'previousPrice', chainId: readChainId },
     ] : [],
     query: {
-      enabled: !!poolId && poolChainId !== null,
+      enabled: !!poolId,
     }
   });
 
@@ -1170,7 +1224,7 @@ export default function InteractionClient() {
     }
 
     // Scan on the pool's chain so it also works without a wallet.
-    const activeChain = poolChainId !== null ? getChainConfig(poolChainId)?.chain : undefined;
+    const activeChain = getChainConfig(poolChainId)?.chain;
     if (!activeChain) {
       logger.debug('fetchLastRebalanceEvent: Cannot determine chain yet', { poolId });
       return;
@@ -1487,7 +1541,7 @@ export default function InteractionClient() {
   const isTransactionPending = isPending || isConfirming;
 
   const handleDistribute = async () => {
-    if (!isConnected || !address || !poolId || poolChainId === null) {
+    if (!isConnected || !address || !poolId) {
       toast.error('Please connect your wallet');
       return;
     }
@@ -1524,7 +1578,7 @@ export default function InteractionClient() {
   };
 
   const handleUpdateOracle = async () => {
-    if (!isConnected || !address || !poolId || !newOracleAddress || poolChainId === null || !poolClient) {
+    if (!isConnected || !address || !poolId || !newOracleAddress || !poolClient) {
       toast.error('Please provide a valid oracle address');
       return;
     }
@@ -1617,7 +1671,7 @@ export default function InteractionClient() {
       bear_percentage: 50,
       base_decimals: 18,
       base_symbol: 'tokens',
-      chainId: poolChainId ?? SUPPORTED_CHAINS[0],
+      chainId: poolChainId,
     }, [pool, poolChainId]);
 
   const calculations = useMemo(() => {
@@ -1747,28 +1801,9 @@ export default function InteractionClient() {
     };
   }, []);
 
-  if (loading && !pool)
-    return (
-      <div className="flex items-center justify-center h-screen bg-transparent">
-        <Loading size="xl" />
-      </div>
-    );
+  if (loading && !pool) return <PoolLoading />;
 
-  if (error) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-transparent">
-        <div className="text-center">
-          <h2 className="text-lg md:text-xl font-semibold mb-2 text-stone-900 dark:text-stone-100">
-            Error Loading Pool
-          </h2>
-          <p className="text-stone-600 dark:text-stone-400">{error}</p>
-          <Button asChild variant="outline" className="mt-6 border-stone-300 dark:border-stone-700 hover:border-amber-500">
-            <Link href="/explorePools">Browse pools</Link>
-          </Button>
-        </div>
-      </div>
-    );
-  }
+  if (error) return <PoolLoadError message={error} />;
 
   return (
     <div className="min-h-screen bg-transparent text-stone-900 dark:text-stone-100">
@@ -2071,7 +2106,7 @@ export default function InteractionClient() {
                         <div className="w-full">
                           <Button
                             className="w-full bg-black hover:bg-gray-800 dark:bg-white dark:hover:bg-gray-200 text-white dark:text-black font-semibold py-2 md:py-3 text-sm md:text-base transition-all duration-200 shadow-lg hover:shadow-xl"
-                            onClick={wrongNetwork && poolChainId !== null ? () => switchChain({ chainId: poolChainId }) : handleDistribute}
+                            onClick={wrongNetwork ? () => switchChain({ chainId: poolChainId }) : handleDistribute}
                             disabled={
                               !isConnected ||
                               !address ||
@@ -2083,7 +2118,7 @@ export default function InteractionClient() {
                             {(isDistributeLoading || isTransactionPending) && (
                               <RefreshCw className="w-4 h-4 animate-spin mr-2" />
                             )}
-                            {wrongNetwork && poolChainId !== null ? `Switch to ${networkName(poolChainId)}` : 'Rebalance Pool'}
+                            {wrongNetwork ? `Switch to ${networkName(poolChainId)}` : 'Rebalance Pool'}
                           </Button>
                         </div>
                       </TooltipTrigger>
