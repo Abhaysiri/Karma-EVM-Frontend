@@ -72,6 +72,14 @@ export default function CreateKarmaPool() {
     reset: resetWrite
   } = useWriteContract();
 
+  // Setup transactions (adapter creation, token approval) await receipts inline,
+  // so keep them on a separate hook to avoid triggering the createPool success effect.
+  const {
+    writeContractAsync: sendSetupTx,
+    isPending: isSigningSetup,
+    reset: resetSetupWrite
+  } = useWriteContract();
+
   const {
     isLoading: isDeployingTx,
     isSuccess: isTransactionSuccess,
@@ -231,6 +239,7 @@ export default function CreateKarmaPool() {
 
     setIsSubmitting(true);
     resetWrite();
+    resetSetupWrite();
     
          try {
        const mintFeeUnits = Math.floor((parseFloat(formData.mintFee) / 100) * DENOMINATOR);
@@ -312,12 +321,12 @@ export default function CreateKarmaPool() {
             logger.debug("Creating new Chainlink oracle adapter for price feed:", { priceFeedAddress });
             toast.info("Creating new oracle adapter... This may take a moment.");
             
-            const adapterTxHash = await deployPool({
+            const adapterTxHash = await sendSetupTx({
               address: adapterFactoryAddress as `0x${string}`,
               abi: ChainlinkAdapterFactoryABI,
               functionName: "createAdapter",
               args: [priceFeedAddress],
-            }) as `0x${string}`;
+            });
 
             logger.transaction("Adapter creation transaction hash:", adapterTxHash);
             
@@ -384,7 +393,7 @@ export default function CreateKarmaPool() {
           if (currentAllowance < initialDepositAmount) {
             toast.info("Approving token spending for initial deposit...");
             
-            const approveTxHash = await deployPool({
+            const approveTxHash = await sendSetupTx({
               address: baseTokenAddress as `0x${string}`,
               abi: ERC20_ABI,
               functionName: "approve",
@@ -479,12 +488,12 @@ export default function CreateKarmaPool() {
   }, [receiptError]);
 
   useEffect(() => {
-    if (!isSigning && isSubmitting && !isDeployingTx) {
+    if (!isSigning && !isSigningSetup && isSubmitting && !isDeployingTx) {
       if (!deployData) {
         setIsSubmitting(false);
       }
     }
-  }, [isSigning, isSubmitting, isDeployingTx, deployData]);
+  }, [isSigning, isSigningSetup, isSubmitting, isDeployingTx, deployData]);
 
   const chainHasFactory = currentChainId ? Boolean(KarmaPoolFactories[currentChainId]) : false;
   const hasSupportedFeeds = currentChainId ? SUPPORTED_CHAINS.includes(currentChainId) : false;
@@ -492,7 +501,7 @@ export default function CreateKarmaPool() {
   const priceFeedOptions = currentChainId ? getPriceFeedOptions(currentChainId) : [];
   const currentChainConfig = getChainConfig(currentChainId);
 
-  const isProcessing = isSubmitting || isSigning || isDeployingTx;
+  const isProcessing = isSubmitting || isSigning || isSigningSetup || isDeployingTx;
 
   if (!isConnected) {
     return (
