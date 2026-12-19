@@ -54,6 +54,25 @@ const ERC20_ABI = [
   }
 ] as const;
 
+type SetupPublicClient = NonNullable<ReturnType<typeof usePublicClient>>;
+
+async function waitForConfirmedSetupReceipt(
+  client: SetupPublicClient,
+  hash: `0x${string}`,
+  actionName: string
+) {
+  const receipt = await client.waitForTransactionReceipt({
+    hash,
+    timeout: 60_000,
+  });
+
+  if (receipt.status !== "success") {
+    throw new Error(`${actionName} transaction reverted.`);
+  }
+
+  return receipt;
+}
+
 export default function CreateKarmaPool() {
   const router = useRouter();
   const { isConnected, address } = useAccount();
@@ -216,7 +235,11 @@ export default function CreateKarmaPool() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+
+    if (isSubmitting || isSigning || isSigningSetup || isDeployingTx) {
+      return;
+    }
+
     if (!validateCurrentStep()) {
       return;
     }
@@ -333,11 +356,12 @@ export default function CreateKarmaPool() {
             // Wait for the transaction to be mined
             toast.info("Waiting for adapter creation transaction to be mined...");
             
-            // Wait for the transaction receipt
-            const receipt = await publicClient.waitForTransactionReceipt({
-              hash: adapterTxHash,
-              timeout: 60_000, // 60 seconds timeout
-            });
+            // Wait for the transaction receipt and verify it succeeded
+            const receipt = await waitForConfirmedSetupReceipt(
+              publicClient,
+              adapterTxHash,
+              "Adapter creation"
+            );
 
             logger.transaction("Adapter creation transaction confirmed:", undefined, { receipt });
             
@@ -402,12 +426,13 @@ export default function CreateKarmaPool() {
 
             logger.transaction("Approve transaction hash:", approveTxHash);
             
-            // Wait for approval transaction
+            // Wait for approval transaction and verify it succeeded
             toast.info("Waiting for approval transaction...");
-            await publicClient!.waitForTransactionReceipt({
-              hash: approveTxHash,
-              timeout: 60_000,
-            });
+            await waitForConfirmedSetupReceipt(
+              publicClient,
+              approveTxHash,
+              "Token approval"
+            );
             
             toast.success("Token approval successful!");
           } else {
@@ -486,14 +511,6 @@ export default function CreateKarmaPool() {
       setIsSubmitting(false);
     }
   }, [receiptError]);
-
-  useEffect(() => {
-    if (!isSigning && !isSigningSetup && isSubmitting && !isDeployingTx) {
-      if (!deployData) {
-        setIsSubmitting(false);
-      }
-    }
-  }, [isSigning, isSigningSetup, isSubmitting, isDeployingTx, deployData]);
 
   const chainHasFactory = currentChainId ? Boolean(KarmaPoolFactories[currentChainId]) : false;
   const hasSupportedFeeds = currentChainId ? SUPPORTED_CHAINS.includes(currentChainId) : false;
