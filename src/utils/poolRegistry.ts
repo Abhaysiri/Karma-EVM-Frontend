@@ -2,8 +2,7 @@ import { isAddressEqual, type Address } from "viem";
 
 export type PoolCheck = "verified" | "checking" | "unregistered" | "error";
 
-// Is this address a pool the Karma factory created? The page opens only verified pools.
-// The factory only adds pools, so a pool found in any loaded list stays verified.
+// Verified once any loaded factory list has the pool, because the factory never removes pools.
 export const checkPool = (
   poolId: Address,
   factoryPools: readonly Address[] | undefined,

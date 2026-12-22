@@ -390,11 +390,23 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
   const [pendingTransactionType, setPendingTransactionType] = useState<'buy' | 'sell' | null>(null);
   const pendingTransactionToastIdRef = useRef<string | number | null>(null);
   const txTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const approvalToastIdRef = useRef<string | number | null>(null);
 
   // Cleanup timeout on unmount
   useEffect(() => {
     return () => {
       if (txTimeoutRef.current) clearTimeout(txTimeoutRef.current);
+      // A loading toast would spin forever after this view closes.
+      const openToastId = pendingTransactionToastIdRef.current;
+      pendingTransactionToastIdRef.current = null;
+      if (openToastId !== null) {
+        if (openToastId === approvalToastIdRef.current) {
+          // The allowance may stay live, so this note stays until the user closes it.
+          toast.info('This view closed before your buy was sent. The approval may still complete. Open the pool to buy, or revoke the approval with a token approval tool.', { id: openToastId, duration: Infinity, closeButton: true });
+        } else {
+          toast.info('This view closed before this transaction finished. Check your wallet for the result.', { id: openToastId });
+        }
+      }
     };
   }, []);
 
@@ -540,13 +552,14 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
 
 
   const handleBuyTransaction = useCallback(async (amount: string) => {
+    let walletToastId: string | number | undefined;
     try {
       const amountWei = parseUnits(amount, baseDecimals);
 
       setPendingTransactionType('buy');
 
       // Show pre-wallet toast so the user gets immediate feedback
-      const walletToastId = toast.loading('Confirm transaction in your wallet...');
+      walletToastId = toast.loading('Confirm transaction in your wallet...');
       pendingTransactionToastIdRef.current = walletToastId;
 
       await writeContractAsync({
@@ -556,6 +569,9 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
         args: [address!, amountWei],
         chainId: poolData.chainId,
       });
+
+      // Stop if the view closed or a newer transaction owns the toast.
+      if (pendingTransactionToastIdRef.current !== walletToastId) return;
 
       // Tx submitted — update the same toast to show on-chain wait
       toast.loading('Waiting for on-chain confirmation...', { id: walletToastId });
@@ -571,7 +587,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
       setPendingTransactionType(null);
       if (txTimeoutRef.current) clearTimeout(txTimeoutRef.current);
       logger.error("Buy transaction error:", err instanceof Error ? err : undefined);
-      const currentToastId = pendingTransactionToastIdRef.current;
+      const currentToastId = pendingTransactionToastIdRef.current ?? walletToastId ?? null;
       if (isUserRejectedError(err)) {
         if (currentToastId !== null) {
           toast.info('Transaction cancelled in wallet.', { id: currentToastId });
@@ -631,6 +647,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
     const currentAllowance = allowance || BigInt(0);
     if (currentAllowance < amountWei) {
       const approvalToast = toast.loading("Approving tokens...");
+      approvalToastIdRef.current = approvalToast;
       pendingTransactionToastIdRef.current = approvalToast;
       setPendingApproval({ amount: buyAmount, type: 'buy' });
       try {
@@ -651,6 +668,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
         pendingTransactionToastIdRef.current = null;
         return;
       }
+      if (pendingTransactionToastIdRef.current !== approvalToast) return;
       // Approval submitted — keep toast alive through mining
       toast.loading('Waiting for approval confirmation...', { id: approvalToast });
       return;
@@ -675,6 +693,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
       return;
     }
 
+    let walletToastId: string | number | undefined;
     try {
       const amountWei = parseUnits(sellAmount, 18);
 
@@ -687,7 +706,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
       setPendingTransactionType('sell');
 
       // Show pre-wallet toast so the user gets immediate feedback
-      const walletToastId = toast.loading('Confirm transaction in your wallet...');
+      walletToastId = toast.loading('Confirm transaction in your wallet...');
       pendingTransactionToastIdRef.current = walletToastId;
 
       await writeContractAsync({
@@ -697,6 +716,9 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
         args: [amountWei],
         chainId: poolData.chainId,
       });
+
+      // Stop if the view closed or a newer transaction owns the toast.
+      if (pendingTransactionToastIdRef.current !== walletToastId) return;
 
       // Tx submitted — update the same toast to show on-chain wait
       toast.loading('Waiting for on-chain confirmation...', { id: walletToastId });
@@ -712,7 +734,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
       setPendingTransactionType(null);
       if (txTimeoutRef.current) clearTimeout(txTimeoutRef.current);
       logger.error('Sell error:', err instanceof Error ? err : undefined);
-      const currentToastId = pendingTransactionToastIdRef.current;
+      const currentToastId = pendingTransactionToastIdRef.current ?? walletToastId ?? null;
       if (isUserRejectedError(err)) {
         if (currentToastId !== null) {
           toast.info('Transaction cancelled in wallet.', { id: currentToastId });
@@ -1097,12 +1119,11 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
 //   return `${address.substring(0, 6)}...${address.substring(address.length - 4)}`;
 // };
 
-// The page opens only pools the Karma factory created. Any contract can answer the pool reads,
-// so without this check a link to a look-alike contract would show as a normal pool and take trades.
+// Opens only pools the Karma factory created, because any contract can answer the pool reads.
 export default function InteractionClient() {
   const params = useSearchParams();
   const poolIdParam = params.get("id");
-  // The chain comes from the link, not the wallet. The key remounts the page when it changes, so the check runs again.
+  // Chain from the link, not the wallet; the key reruns the check when the chain or pool changes.
   const poolChainId = resolvePoolChainId(params.get("chainId"));
   if (!poolIdParam || !isAddress(poolIdParam)) return <PoolLoadError message="This link does not include a valid pool address." />;
   if (poolChainId === null) return <PoolLoadError message="This link does not name a network Karma supports." />;

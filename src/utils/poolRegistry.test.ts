@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { checkPool } from "@/utils/poolRegistry";
 
-// getAllPools() of the Sepolia factory in src/utils/addresses.ts on 2026-11-21.
+// A snapshot of getAllPools() from the Sepolia factory in src/utils/addresses.ts.
 const REAL_POOL = "0x0395FbC8D55E94b5D44aE9304a844311EA331554";
 const FACTORY_POOLS = [
   "0xED1fc758e807DcD9FDAAF52Ef756E709074ff242",

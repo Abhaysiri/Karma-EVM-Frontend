@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// Source checks for the pool page. It must open only pools the Karma factory created.
-// Any contract can answer the pool reads, so the page cannot trust the address in the link.
+// Source checks: the pool page opens only pools the Karma factory created.
 const source = readFileSync(fileURLToPath(new URL('../app/[pool]/InteractionClient.tsx', import.meta.url)), 'utf8');
 // Skip commented out code.
 const code = source.split('\n').map((line) => (/^\s*\/\//.test(line) ? '' : line)).join('\n');
@@ -46,7 +45,18 @@ describe('pool page factory check', () => {
       expect(refused).toBeGreaterThan(-1);
       expect(refused).toBeLessThan(render);
     }
-    expect(verified).toContain('checkPool(poolId, factoryPools');
+    expect(verified).toMatch(/checkPool\(poolId, factoryPools as readonly Address\[\] \| undefined, \{ isError, isFetching: fetchStatus !== "idle" \}\)/);
+    // A new pool must not be refused from a cached list that predates it.
+    expect(verified).toContain('staleTime: 0');
+  });
+
+  it('opens the same address it checked', () => {
+    const verifiedRender = functionBody('InteractionClient').match(/<VerifiedPool\b[^>]*>/)?.[0] ?? '';
+    expect(verifiedRender).toMatch(/\spoolId=\{poolIdParam\}/);
+    expect(verifiedRender).toMatch(/\schainId=\{poolChainId\}/);
+    const contentRender = functionBody('VerifiedPool').match(/<PoolPageContent\b[^>]*>/)?.[0] ?? '';
+    expect(contentRender).toMatch(/\spoolId=\{poolId\}/);
+    expect(contentRender).toMatch(/\spoolChainId=\{chainId\}/);
   });
 
   it('reads the pool address from the link in one place only', () => {
@@ -60,9 +70,35 @@ describe('pool page factory check', () => {
 
   // A write without a chain goes to the wallet's chain, which may not be the checked one.
   it('sends every write on the checked chain', () => {
-    const writes = callBodies('writeContractAsync(');
-    expect(writes.length).toBeGreaterThan(0);
+    // Every name the page gives to a useWriteContract writer, such as writeOracleUpdate.
+    const writers = [...code.matchAll(/const \{\s*writeContractAsync(?::\s*(\w+))?[^}]*\}\s*=\s*useWriteContract\(\)/g)]
+      .map((m) => m[1] ?? 'writeContractAsync');
+    expect(writers).toContain('writeOracleUpdate');
+    const writes = [...new Set(writers)].flatMap((name) => callBodies(`${name}(`));
+    expect(writes.length).toBeGreaterThanOrEqual(writers.length);
     expect(writes.filter((body) => !/chainId: (poolData\.chainId|poolChainId)\b/.test(body))).toEqual([]);
+  });
+
+  // A wallet prompt can resolve after the view closed, and must not reopen a toast nobody owns.
+  it('stops a write follow-up once the view has closed', () => {
+    const vault = functionBody('VaultSection');
+    const cleanup = callBodies('return () => {').find((body) => body.includes('openToastId')) ?? '';
+    expect(vault).toContain(cleanup);
+    expect(cleanup).toContain('pendingTransactionToastIdRef.current = null;');
+    expect(cleanup).toMatch(/toast\.info\([^)]*\{ id: openToastId[^}]*\}\)/);
+    expect(vault).toMatch(/openToastId[^}]*\}\);\s*\}\s*\}\s*\};\s*\}, \[\]\);/);
+    expect(vault.match(/await writeContractAsync\(/g)).toHaveLength(3);
+    // Buy, sell and approve each check ownership right before reopening their loading toast.
+    expect(vault.match(/if \(pendingTransactionToastIdRef\.current !== \w+\) return;\s*toast\.loading\(/g)).toHaveLength(3);
+  });
+
+  it('says a buy waiting on its approval was not sent when the view closes', () => {
+    const vault = functionBody('VaultSection');
+    expect(vault).toMatch(/const approvalToast = toast\.loading\([^)]*\);\s*approvalToastIdRef\.current = approvalToast;/);
+    const cleanup = callBodies('return () => {').find((body) => body.includes('openToastId')) ?? '';
+    expect(cleanup).toMatch(/if \(openToastId === approvalToastIdRef\.current\) \{\s*toast\.info\('[^']*buy was sent[^']*', \{ id: openToastId, duration: Infinity/);
+    // After the view closed, a rejected or failed buy or sell updates its own toast instead of opening a second one.
+    expect(vault.match(/const currentToastId = pendingTransactionToastIdRef\.current \?\? walletToastId \?\? null;/g)).toHaveLength(2);
   });
 
   it('never takes the pool chain from the wallet', () => {
