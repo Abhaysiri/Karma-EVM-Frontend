@@ -59,6 +59,12 @@ describe('pool page factory check', () => {
     expect(contentRender).toMatch(/\spoolChainId=\{chainId\}/);
   });
 
+  it('refuses a bad address and lets the user retry a failed factory read', () => {
+    expect(functionBody('InteractionClient')).toMatch(/if \(!poolIdParam \|\| !isAddress\(poolIdParam\)\) return <PoolLoadError\b/);
+    expect(functionBody('VerifiedPool')).toMatch(/status === "error"\) return <PoolLoadError\b[^>]*\sretry=\{\(\) => void refetch\(\)\}/);
+    expect(functionBody('PoolLoadError')).toMatch(/\{retry && <Button onClick=\{retry\}>/);
+  });
+
   it('reads the pool address from the link in one place only', () => {
     expect(code.match(/useSearchParams\(/g)).toHaveLength(1);
     expect(functionBody('InteractionClient')).toContain('useSearchParams()');
@@ -99,6 +105,13 @@ describe('pool page factory check', () => {
     expect(cleanup).toMatch(/if \(openToastId === approvalToastIdRef\.current\) \{\s*toast\.info\('[^']*buy was sent[^']*', \{ id: openToastId, duration: Infinity/);
     // After the view closed, a rejected or failed buy or sell updates its own toast instead of opening a second one.
     expect(vault.match(/const currentToastId = pendingTransactionToastIdRef\.current \?\? walletToastId \?\? null;/g)).toHaveLength(2);
+  });
+
+  // A failed decimals entry must stop the page, or amounts would be scaled by a guessed 18.
+  it('refuses to show the pool when the base token decimals read fails', () => {
+    expect(code).toMatch(/if \(tokenData\[8\]\?\.status !== 'success'\) \{\s*setError\([^)]*\);\s*setLoading\(false\);\s*return;\s*\}/);
+    expect(code).toContain('const baseDecimals = Number(tokenData[8].result);');
+    expect(code).not.toMatch(/tokenData\?\.\[8\][^\n]*: 18;/);
   });
 
   it('never takes the pool chain from the wallet', () => {

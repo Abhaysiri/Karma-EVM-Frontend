@@ -211,6 +211,12 @@ const usePool = (poolId: Address | undefined, chainId: number | null, isConnecte
       setLoading(true);
       return;
     }
+    // Base-token amounts must use the token's own decimals, so never fall back to 18.
+    if (tokenData[8]?.status !== 'success') {
+      setError("Could not read this pool's base token decimals. Check your connection and try again.");
+      setLoading(false);
+      return;
+    }
     setError(null);
 
     try {
@@ -223,7 +229,7 @@ const usePool = (poolId: Address | undefined, chainId: number | null, isConnecte
       const bullReserve = tokenData?.[6]?.result as bigint || BigInt(0);
       const bearReserve = tokenData?.[7]?.result as bigint || BigInt(0);
       // Reserves are base-token balances, denominated in base-token decimals (not 18).
-      const baseDecimals = tokenData?.[8]?.result !== undefined ? Number(tokenData[8].result) : 18;
+      const baseDecimals = Number(tokenData[8].result);
       const baseSymbol = tokenData?.[9]?.result as string || 'tokens';
       const oraclePrice = tokenData?.[10]?.result as bigint | undefined;
       const previousPrice = tokenData?.[11]?.result as bigint | undefined;
