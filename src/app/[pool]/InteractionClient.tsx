@@ -604,6 +604,7 @@ function VaultSection({ isBull, poolData, userTokens, price, value, symbol, conn
     try {
       validatedInput = validateTransactionInput({
         amount: buyAmount,
+        decimals: baseDecimals,
         poolId: poolData?.asset_address as Address,
         chainId: poolData.chainId,
         userAddress: address
