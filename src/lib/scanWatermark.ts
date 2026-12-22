@@ -58,3 +58,29 @@ export const writeScanWatermark = (
     });
   }
 };
+
+// Watermarks and rebalance timestamps are derived from cached/scanned chain state, so
+// they become stale whenever the IndexedDB cache is wiped.
+const DERIVED_CACHE_PREFIXES = [`${PREFIX}:`, "lastRebalance_", "lastRebalanceBlock_"];
+
+/**
+ * Removes derived scan watermarks and rebalance cache keys from localStorage
+ * without touching unrelated user preferences (theme, wallet persistence, terms).
+ */
+export const clearScanWatermarks = (): void => {
+  if (!isAvailable()) return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (key && DERIVED_CACHE_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach((key) => window.localStorage.removeItem(key));
+  } catch (error) {
+    logger.debug("clearScanWatermarks: could not clear derived cache keys", {
+      message: (error as Error)?.message,
+    });
+  }
+};

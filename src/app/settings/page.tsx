@@ -20,6 +20,7 @@ import {
   type BackupSummary,
 } from "@/lib/backup/portfolioBackup";
 import { logger } from "@/lib/logger";
+import { clearScanWatermarks } from "@/lib/scanWatermark";
 import { useIndexedDB } from "@/hooks/useIndexedDB";
 
 const SECTION_CARD_CLASS =
@@ -50,6 +51,8 @@ export default function SettingsPage() {
     setIsClearing(true);
     try {
       await clearAllData();
+      // Clear scan watermarks with IndexedDB so the next visit rescans from the floor.
+      clearScanWatermarks();
       toast.success("Local cache cleared. Pool and portfolio data will be re-read from the chain.");
       // Nothing on the page should keep showing rows that no longer exist.
       window.location.reload();
