@@ -19,6 +19,7 @@ import {
   walletMismatch,
   type BackupSummary,
 } from "@/lib/backup/portfolioBackup";
+import { clearLocalCache } from "@/lib/clearLocalCache";
 import { logger } from "@/lib/logger";
 import { useIndexedDB } from "@/hooks/useIndexedDB";
 
@@ -48,14 +49,14 @@ export default function SettingsPage() {
 
   const handleClearCache = async () => {
     setIsClearing(true);
-    try {
-      await clearAllData();
-      toast.success("Local cache cleared. Pool and portfolio data will be re-read from the chain.");
+    const cleared = await clearLocalCache({
+      clearIndexedDB: clearAllData,
+      onSuccess: (message) => toast.success(message),
+      onError: (message) => toast.error(message),
       // Nothing on the page should keep showing rows that no longer exist.
-      window.location.reload();
-    } catch (error) {
-      logger.error("Settings: clear cache failed", asError(error));
-      toast.error(asError(error).message);
+      onReload: () => window.location.reload(),
+    });
+    if (!cleared) {
       setIsClearing(false);
       setConfirmClear(false);
     }
