@@ -63,24 +63,59 @@ export const writeScanWatermark = (
 // they become stale whenever the IndexedDB cache is wiped.
 const DERIVED_CACHE_PREFIXES = [`${PREFIX}:`, "lastRebalance_", "lastRebalanceBlock_"];
 
-/**
- * Removes derived scan watermarks and rebalance cache keys from localStorage
- * without touching unrelated user preferences (theme, wallet persistence, terms).
- */
+const formatStorageError = (error: unknown): string => {
+  if (error instanceof Error) {
+    return error.message || "unknown storage error";
+  }
+  return String(error || "unknown storage error");
+};
+
+// Removes derived scan watermarks and rebalance cache keys from localStorage while leaving
+// unrelated user preferences intact. Throws on storage failures so cache resets cannot report success
+// when stale watermarks remain.
 export const clearScanWatermarks = (): void => {
-  if (!isAvailable()) return;
+  if (typeof window === "undefined") return;
+
   try {
+    const storage = window.localStorage;
+    if (!storage) {
+      throw new Error("Local storage is unavailable");
+    }
+
     const keysToRemove: string[] = [];
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const key = window.localStorage.key(i);
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
       if (key && DERIVED_CACHE_PREFIXES.some((prefix) => key.startsWith(prefix))) {
         keysToRemove.push(key);
       }
     }
-    keysToRemove.forEach((key) => window.localStorage.removeItem(key));
+
+    const remainingKeys: string[] = [];
+    let firstError: unknown = null;
+
+    for (const key of keysToRemove) {
+      try {
+        storage.removeItem(key);
+        if (typeof storage.getItem === "function" && storage.getItem(key) != null) {
+          remainingKeys.push(key);
+        }
+      } catch (error) {
+        firstError ??= error;
+        remainingKeys.push(key);
+      }
+    }
+
+    if (firstError !== null) {
+      throw firstError;
+    }
+    if (remainingKeys.length > 0) {
+      throw new Error(`${remainingKeys.length} derived cache key(s) remained in localStorage`);
+    }
   } catch (error) {
+    const message = formatStorageError(error);
     logger.debug("clearScanWatermarks: could not clear derived cache keys", {
-      message: (error as Error)?.message,
+      message,
     });
+    throw new Error(`Could not clear scan watermarks from local storage: ${message}`);
   }
 };

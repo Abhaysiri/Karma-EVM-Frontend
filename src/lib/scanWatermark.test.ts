@@ -63,14 +63,79 @@ describe("clearScanWatermarks", () => {
     );
   });
 
-  it("is a no-op when window is unavailable or localStorage throws", () => {
+  it("is a no-op when window is unavailable", () => {
     expect(() => clearScanWatermarks()).not.toThrow();
+  });
 
+  it("throws when localStorage access is blocked or missing in a browser context", () => {
     vi.stubGlobal("window", {
       get localStorage() {
         throw new Error("Storage disabled");
       },
     });
-    expect(() => clearScanWatermarks()).not.toThrow();
+    expect(() => clearScanWatermarks()).toThrow(
+      "Could not clear scan watermarks from local storage: Storage disabled"
+    );
+
+    vi.stubGlobal("window", { localStorage: null });
+    expect(() => clearScanWatermarks()).toThrow(
+      "Could not clear scan watermarks from local storage: Local storage is unavailable"
+    );
+  });
+
+  it("throws when enumerating localStorage keys fails", () => {
+    const storage = createStorageMock();
+    storage.key = () => {
+      throw new Error("Key enumeration blocked");
+    };
+    Object.defineProperty(storage, "length", {
+      get() {
+        return 1;
+      },
+    });
+    vi.stubGlobal("window", { localStorage: storage });
+
+    expect(() => clearScanWatermarks()).toThrow(
+      "Could not clear scan watermarks from local storage: Key enumeration blocked"
+    );
+  });
+
+  it("throws when removing a scan watermark fails and still attempts remaining keys", () => {
+    const storage = createStorageMock({
+      "karmaScan:trades:11155111:0xtokena:0xuser": "12000000",
+      "karmaScan:trades:11155111:0xtokenb:0xuser": "12000500",
+      "lastRebalance_0xabc": "2026-12-01T00:00:00.000Z",
+    });
+    const originalRemoveItem = storage.removeItem;
+    storage.removeItem = (key: string) => {
+      if (key.includes("0xtokena")) {
+        throw new Error("Remove blocked");
+      }
+      originalRemoveItem(key);
+    };
+    vi.stubGlobal("window", { localStorage: storage });
+
+    expect(() => clearScanWatermarks()).toThrow(
+      "Could not clear scan watermarks from local storage: Remove blocked"
+    );
+    expect(readScanWatermark("trades", 11155111, "0xTokenA", "0xUser")).toBe(
+      BigInt(12_000_000)
+    );
+    expect(readScanWatermark("trades", 11155111, "0xTokenB", "0xUser")).toBeNull();
+    expect(storage.getItem("lastRebalance_0xabc")).toBeNull();
+  });
+
+  it("throws if a derived key remains in localStorage after removeItem", () => {
+    const storage = createStorageMock({
+      "karmaScan:trades:11155111:0xtokena:0xuser": "12000000",
+    });
+    storage.removeItem = () => {
+      // Simulate silent non-deletion.
+    };
+    vi.stubGlobal("window", { localStorage: storage });
+
+    expect(() => clearScanWatermarks()).toThrow(
+      "Could not clear scan watermarks from local storage: 1 derived cache key(s) remained in localStorage"
+    );
   });
 });
