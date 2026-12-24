@@ -18,7 +18,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
                 refetchOnReconnect: true,
             },
             mutations: {
-                retry: 1,
+                // Wallet writes are mutations: a retry would prompt again after a rejection.
+                retry: 0,
             },
         },
     }));
